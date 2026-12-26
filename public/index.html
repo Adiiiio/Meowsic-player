@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Meowsic player</title>
+<style>
+:root{--bg:#ebebeb;--fg:#1c1c1c;--mut:#8a8a8a;--trk:#cfcfd2;--fill:#7d7d82;--in:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#141414;--fg:#f2f2f2;--trk:#3a3a3d;--fill:#9a9aa0;--in:#232323}}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:var(--bg);color:var(--fg);font-family:"Google Sans","Product Sans",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;overflow:hidden;user-select:none;-webkit-user-select:none}
+h1{margin-top:44px;font-size:26px;font-weight:500;display:flex;gap:10px;align-items:center}
+main{flex:1;display:flex;align-items:center;justify-content:center;gap:22px;width:100%}
+.stage{position:relative;width:180px;height:180px;touch-action:none}
+.card{position:absolute;inset:0;border-radius:36px;background:#111 center/auto 134% no-repeat;overflow:hidden;color:#fff;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+.card::after{content:"";position:absolute;inset:0;background:linear-gradient(to top,rgba(0,0,0,.72),transparent 55%)}
+#front{cursor:grab;transform-origin:50% 120%;will-change:transform;z-index:2}
+#front.drag{cursor:grabbing}
+#back{transform:scale(.9) translateY(10px);opacity:.55;z-index:1;transition:transform .3s,opacity .3s}
+.meta{position:absolute;left:14px;right:14px;bottom:14px;z-index:1;display:flex;align-items:center;gap:8px}
+.pp{flex:none;width:30px;height:30px;border-radius:50%;border:0;background:#fff;color:#111;display:grid;place-items:center;cursor:pointer}
+.txt{min-width:0;display:flex;flex-direction:column}
+.t{font-size:15px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.a{font-size:11px;opacity:.75;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vol{display:flex;flex-direction:column;align-items:center;gap:12px}
+#bar{width:18px;height:148px;border-radius:9px;background:var(--trk);position:relative;overflow:hidden;cursor:pointer;touch-action:none}
+#fill{position:absolute;left:0;right:0;bottom:0;background:var(--fill)}
+#mute{background:none;border:0;color:var(--mut);cursor:pointer;display:grid}
+form{width:min(420px,88vw);margin-bottom:12px}
+input{width:100%;padding:12px 18px;border-radius:99px;border:0;background:var(--in);color:var(--fg);font:inherit;font-size:14px;outline:none;user-select:text}
+input:focus-visible{box-shadow:0 0 0 2px var(--fill)}
+footer{font-size:12px;color:var(--mut);margin-bottom:26px}
+#toast{position:fixed;left:20px;bottom:20px;background:#f4654f;color:#fff;padding:12px 18px;border-radius:99px;font-size:14px;opacity:0;transform:translateY(10px);transition:.25s;pointer-events:none}
+#toast.on{opacity:1;transform:none}
+#yt{position:fixed;width:1px;height:1px;left:-9px;top:0;opacity:0;pointer-events:none}
+@media(prefers-reduced-motion:reduce){#back{transition:none}}
+</style>
+</head>
+<body>
+<h1><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M8 15c0-4 3-6 7-6M10 17c3 0 5-2 5-5"/></svg>CrushPlays</h1>
+<main>
+  <div class="stage" id="stage">
+    <div class="card" id="back"></div>
+    <div class="card" id="front"></div>
+  </div>
+  <div class="vol">
+    <div id="bar" aria-label="Volume"><div id="fill"></div></div>
+    <button id="mute" aria-label="Mute"></button>
+  </div>
+</main>
+<form id="f"><input id="url" placeholder="Paste a YouTube link and press Enter" autocomplete="off"></form>
+<footer>Swipe the card left for next, right for previous</footer>
+<div id="toast"></div>
+<div id="yt"><div id="ytp"></div></div>
+
+<script>
+const $=s=>document.querySelector(s);
+const ICON={
+  pause:'<svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="1" width="3" height="10" rx="1"/><rect x="7" y="1" width="3" height="10" rx="1"/></svg>',
+  play:'<svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><path d="M3 1.5v9l7.5-4.5z"/></svg>',
+  vol:'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/></svg>',
+  mute:'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M3 3l18 18"/></svg>'
+};
+let tracks=[];
+const EMPTY={id:"",title:"Paste a YouTube link below",artist:"Playlist is empty"};
+async function api(path,opt){
+  const r=await fetch(path,opt);
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.error||"Request failed");
+  return d;
+}
+// Pull the shared playlist from the server (also runs every 5s so other devices' songs show up)
+async function sync(first){
+  try{
+    const list=await api('/api/tracks');
+    if(JSON.stringify(list)===JSON.stringify(tracks))return;
+    const cur=tracks[i]&&tracks[i].id;
+    tracks=list;
+    const k=tracks.findIndex(t=>t.id===cur);
+    i=k>=0?k:Math.min(i,Math.max(tracks.length-1,0));
+    render();
+    if(first||k<0)load();
+  }catch(_){}
+}
+let i=0,playing=false,vol=70,muted=false,player=null,ready=false;
+const front=$('#front'),back=$('#back');
+
+const thumb=id=>`url(https://img.youtube.com/vi/${id}/hqdefault.jpg)`;
+function paint(el,t,withBtn){
+  el.style.backgroundImage=t.id?thumb(t.id):'none';
+  el.innerHTML=`<div class="meta">${withBtn?`<button class="pp" id="pp" aria-label="Play or pause">${playing?ICON.pause:ICON.play}</button>`:''}<div class="txt"><span class="t"></span><span class="a"></span></div></div>`;
+  el.querySelector('.t').textContent=t.title;
+  el.querySelector('.a').textContent=t.artist;
+}
+const at=n=>tracks.length?tracks[((n%tracks.length)+tracks.length)%tracks.length]:EMPTY;
+function render(){paint(front,at(i),true);paint(back,at(i+1),false);}
+function setPP(){const b=$('#pp');if(b)b.innerHTML=playing?ICON.pause:ICON.play;}
+
+/* ---------- YouTube player ---------- */
+const s=document.createElement('script');s.src='https://www.youtube.com/iframe_api';document.head.appendChild(s);
+window.onYouTubeIframeAPIReady=()=>{
+  player=new YT.Player('ytp',{height:'1',width:'1',playerVars:{playsinline:1,controls:0},events:{
+    onReady:()=>{ready=true;player.setVolume(vol);load()},
+    onStateChange:e=>{
+      if(e.data===YT.PlayerState.ENDED)go(1);
+      if(e.data===YT.PlayerState.PLAYING){playing=true;setPP()}
+      if(e.data===YT.PlayerState.PAUSED){playing=false;setPP()}
+    },
+    onError:()=>{toast("This video can't be played here. Skipping.");if(tracks.length>1)go(1,true)}
+  }});
+};
+function load(){if(ready&&tracks.length){playing?player.loadVideoById(at(i).id):player.cueVideoById(at(i).id)}}
+function toggle(){
+  if(!tracks.length)return toast("Add a song first");
+  if(!ready)return toast("Player is still loading");
+  playing?player.pauseVideo():player.playVideo();
+  playing=!playing;setPP();
+}
+
+/* ---------- Swipe card ---------- */
+let sx=0,sy=0,dx=0,dy=0,t0=0,drag=false,busy=false;
+function pose(x,y,lift){
+  const r=x*.07;
+  front.style.transform=`translate(${x}px,${y*.35}px) rotate(${r}deg) scale(${lift?1.05:1})`;
+  const p=Math.min(Math.abs(x)/120,1);
+  back.style.transform=`scale(${.9+.1*p}) translateY(${10-10*p}px)`;
+  back.style.opacity=.55+.45*p;
+}
+front.addEventListener('pointerdown',e=>{
+  if(busy||e.target.closest('#pp'))return;
+  drag=true;sx=e.clientX;sy=e.clientY;t0=performance.now();dx=dy=0;
+  front.classList.add('drag');front.style.transition='transform .12s ease-out';
+  front.setPointerCapture(e.pointerId);pose(0,0,true);
+});
+front.addEventListener('pointermove',e=>{
+  if(!drag)return;
+  dx=e.clientX-sx;dy=e.clientY-sy;
+  front.style.transition='none';pose(dx,dy,true);
+});
+const end=()=>{
+  if(!drag)return;drag=false;front.classList.remove('drag');
+  const v=Math.abs(dx)/(performance.now()-t0);
+  if(Math.abs(dx)>90||(v>.5&&Math.abs(dx)>30)){
+    const dir=dx<0?1:-1;busy=true;
+    front.style.transition='transform .28s cubic-bezier(.4,0,.8,.6),opacity .28s';
+    front.style.transform=`translate(${-dir*(innerWidth*.6)}px,${dy*.2}px) rotate(${-dir*28}deg)`;
+    front.style.opacity=0;
+    setTimeout(()=>go(dir,false,true),260);
+  }else if(Math.abs(dx)<5&&Math.abs(dy)<5){
+    pose(0,0,false);front.style.transition='transform .3s';toggle();
+  }else{
+    front.style.transition='transform .55s cubic-bezier(.34,1.8,.5,1)';
+    back.style.transition='transform .4s,opacity .4s';pose(0,0,false);
+  }
+};
+front.addEventListener('pointerup',end);
+front.addEventListener('pointercancel',end);
+
+function go(dir,keepPlaying,fromSwipe){
+  if(!tracks.length)return;
+  i=(i+dir+tracks.length)%tracks.length;
+  render();load();
+  front.style.transition='none';front.style.opacity=1;
+  back.style.transition='none';
+  front.style.transform=`scale(.9) translateY(10px)`; // new card grows in from the back
+  void front.offsetWidth;
+  front.style.transition='transform .45s cubic-bezier(.34,1.5,.5,1)';
+  front.style.transform='none';
+  back.style.transform='scale(.9) translateY(10px)';back.style.opacity=.55;
+  setTimeout(()=>{busy=false;back.style.transition=''},450);
+}
+document.addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT')return;
+  if(e.key==='ArrowRight')go(1);
+  if(e.key==='ArrowLeft')go(-1);
+  if(e.key===' '){e.preventDefault();toggle()}
+});
+document.addEventListener('click',e=>{if(e.target.closest('#pp'))toggle()});
+
+/* ---------- Volume ---------- */
+const bar=$('#bar'),fill=$('#fill'),mute=$('#mute');
+function paintVol(){
+  fill.style.height=(muted?0:vol)+'%';
+  mute.innerHTML=(muted||vol===0)?ICON.mute:ICON.vol;
+  if(ready){player.setVolume(vol);muted?player.mute():player.unMute()}
+}
+function setFromY(e){
+  const r=bar.getBoundingClientRect();
+  vol=Math.round(Math.max(0,Math.min(1,1-(e.clientY-r.top)/r.height))*100);
+  muted=false;paintVol();
+}
+let vd=false;
+bar.addEventListener('pointerdown',e=>{vd=true;bar.setPointerCapture(e.pointerId);setFromY(e)});
+bar.addEventListener('pointermove',e=>{if(vd)setFromY(e)});
+bar.addEventListener('pointerup',()=>vd=false);
+mute.addEventListener('click',()=>{muted=!muted;paintVol()});
+
+/* ---------- Add YouTube links ---------- */
+function ytId(str){
+  const m=str.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/)|music\.youtube\.com\/watch\?(?:.*&)?v=)([\w-]{11})/);
+  return m&&m[1];
+}
+async function addLink(text){
+  const id=ytId(text.trim());
+  if(!id)return toast("That doesn't look like a YouTube link");
+  try{
+    tracks=await api('/api/tracks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:text.trim()})});
+    i=tracks.findIndex(t=>t.id===id);playing=true;render();
+    if(ready)player.loadVideoById(id);
+    toast("Added: "+at(i).title);
+  }catch(e){toast(e.message)}
+}
+$('#f').addEventListener('submit',e=>{e.preventDefault();const v=$('#url');addLink(v.value);v.value='';v.blur()});
+document.addEventListener('paste',e=>{
+  if(e.target.tagName==='INPUT')return;
+  const txt=(e.clipboardData||window.clipboardData).getData('text');
+  if(ytId(txt))addLink(txt);
+});
+
+let tt;function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),2600)}
+
+render();paintVol();sync(true);setInterval(()=>{if(!document.hidden)sync()},30000);
+</script>
+</body>
+</html>
